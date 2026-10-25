@@ -35,6 +35,7 @@
 | `OpenRouterVideoClient` | `Services/OpenRouterVideoClient.cs` | HTTP client for OpenRouter video generation API (submit job, poll until completed, download bytes) |
 | `McpToolService` | `Services/McpToolService.cs` | MCP tool provider (implements `IToolExecutor`); returns tool text plus decoded image blocks (`ToolExecutionResult`). Images collected during the tool loop (`OpenRouterClient.GetCompletionWithMediaAsync`) are sent as photos by `SlopMessageHandler` |
 | `LlmOutputSanitizer` | `Services/LlmOutputSanitizer.cs` | Cleans model output before it is sent/stored: strips the stray leading `점` thought-channel token, unwraps currency wrapped in inline math (`$\$0.05$` → `\$0.05`) |
+| `AspectRatioResolver` | `Services/AspectRatioResolver.cs` | Maps source image dimensions to the closest OpenRouter-supported aspect ratio (`1:1` … `21:9`, log-space distance); used by `!draw` image-to-image. `OpenRouterClient` retries once without the ratio on HTTP 400 |
 | `MarkdownConverter` | `Services/MarkdownConverter.cs` | Converts LLM markdown → plain text + Telegram `MessageEntity` list (fallback path when a rich message is rejected) |
 | `TelegramMessageHelper` | `Services/TelegramMessageHelper.cs` | Rich message sending (`SendRichAsync`, falls back to the legacy path on API errors) and legacy chunked sending with entity-aware splitting (`SendChunkedAsync`) |
 | `RichMarkdownSplitter` | `Services/RichMarkdownSplitter.cs` | Splits markdown into rich-message-sized chunks at blank-line boundaries outside code fences |

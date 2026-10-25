@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -248,7 +249,7 @@ namespace SlopChat.Services
         ImageModelInfo? info = await ResolveImageModelAsync(model, ct);
         if(info is { CanOutputText: false })
         {
-          return await GenerateViaImagesApiAsync(prompt, model, null, ct);
+          return await GenerateViaImagesApiAsync(prompt, model, null, null, ct);
         }
 
         var request = new ChatCompletionRequest
@@ -279,6 +280,7 @@ namespace SlopChat.Services
       string prompt,
       string model,
       string imageDataUrl,
+      string? aspectRatio,
       CancellationToken ct
     )
     {
@@ -287,7 +289,11 @@ namespace SlopChat.Services
         ImageModelInfo? info = await ResolveImageModelAsync(model, ct);
         if(info is { CanOutputText: false })
         {
-          return await GenerateViaImagesApiAsync(prompt, model, imageDataUrl, ct);
+          return await WithAspectRatioFallbackAsync(
+            aspectRatio,
+            model,
+            ratio => GenerateViaImagesApiAsync(prompt, model, imageDataUrl, ratio, ct)
+          );
         }
 
         var userMessage = ChatMessage.UserMultimodal(
@@ -310,7 +316,15 @@ namespace SlopChat.Services
           Usage = new UsageOptions { Include = true }
         };
 
-        ChatCompletionResponse response = await SendCompletionRequestAsync(request, ct);
+        ChatCompletionResponse response = await WithAspectRatioFallbackAsync(
+          aspectRatio,
+          model,
+          ratio =>
+          {
+            request.ImageConfig = ratio is null ? null : new ImageConfig { AspectRatio = ratio };
+            return SendCompletionRequestAsync(request, ct);
+          }
+        );
         return ExtractImageFromResponse(response);
       }
       catch(Exception ex)
@@ -331,10 +345,34 @@ namespace SlopChat.Services
       return models.FirstOrDefault(m => m.Id == model);
     }
 
+    private async Task<T> WithAspectRatioFallbackAsync<T>(string? aspectRatio, string model, Func<string?, Task<T>> send)
+    {
+      if(aspectRatio is null)
+      {
+        return await send(null);
+      }
+
+      try
+      {
+        return await send(aspectRatio);
+      }
+      catch(HttpRequestException ex) when(ex.StatusCode == HttpStatusCode.BadRequest)
+      {
+        _logger.LogWarning(
+          ex,
+          "Image request with aspect_ratio={AspectRatio} rejected with 400 for model={Model}; retrying without aspect ratio",
+          aspectRatio,
+          model
+        );
+        return await send(null);
+      }
+    }
+
     private async Task<ImageGenerationResult> GenerateViaImagesApiAsync(
       string prompt,
       string model,
       string? imageDataUrl,
+      string? aspectRatio,
       CancellationToken ct
     )
     {
@@ -342,14 +380,16 @@ namespace SlopChat.Services
       {
         Model = model,
         Prompt = prompt,
-        InputReferences = imageDataUrl is null ? null : [ContentPart.Image(imageDataUrl)]
+        InputReferences = imageDataUrl is null ? null : [ContentPart.Image(imageDataUrl)],
+        AspectRatio = aspectRatio
       };
 
       string json = JsonSerializer.Serialize(request, JsonOptions);
       _logger.LogDebug(
-        "OpenRouter images request: model={Model}, references={ReferenceCount}",
+        "OpenRouter images request: model={Model}, references={ReferenceCount}, aspect_ratio={AspectRatio}",
         model,
-        request.InputReferences?.Count ?? 0
+        request.InputReferences?.Count ?? 0,
+        aspectRatio
       );
 
       using var content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -359,7 +399,7 @@ namespace SlopChat.Services
 
       if(!response.IsSuccessStatusCode)
       {
-        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {responseJson}");
+        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {responseJson}", null, response.StatusCode);
       }
 
       ImagesApiResponse imagesResponse = JsonSerializer.Deserialize<ImagesApiResponse>(responseJson, JsonOptions)
@@ -570,7 +610,7 @@ namespace SlopChat.Services
 
       if(!response.IsSuccessStatusCode)
       {
-        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {responseJson}");
+        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {responseJson}", null, response.StatusCode);
       }
 
       return JsonSerializer.Deserialize<ChatCompletionResponse>(responseJson, JsonOptions)

@@ -11,6 +11,7 @@ namespace SlopChat.Tests
   {
     private const string ImageOnlyModel = "openai/gpt-image-2.5-flare";
     private const string TextImageModel = "google/gemini-image";
+    private const string DataUrl = "data:image/jpeg;base64,AAAA";
     private const string ModelsJson = $$"""
       {
         "data": [
@@ -48,7 +49,7 @@ namespace SlopChat.Tests
       var requests = new List<CapturedRequest>();
       var client = CreateClient(requests, ImagesSuccessResponse);
 
-      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", ImageOnlyModel, dataUrl, CancellationToken.None);
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", ImageOnlyModel, dataUrl, null, CancellationToken.None);
 
       CapturedRequest imagesRequest = Assert.Single(requests, r => r.Path == "/api/v1/images");
       using JsonDocument body = JsonDocument.Parse(imagesRequest.Body!);
@@ -56,7 +57,91 @@ namespace SlopChat.Tests
       Assert.Equal("image_url", reference.GetProperty("type").GetString());
       Assert.Equal(dataUrl, reference.GetProperty("image_url").GetProperty("url").GetString());
       Assert.Equal("make it watercolor", body.RootElement.GetProperty("prompt").GetString());
+      Assert.False(body.RootElement.TryGetProperty("aspect_ratio", out _));
       Assert.True(result.HasImage);
+    }
+
+    [Fact]
+    public async Task GenerateImageFromImageAsync_ImageOnlyModelWithAspectRatio_SendsAspectRatio()
+    {
+      var requests = new List<CapturedRequest>();
+      var client = CreateClient(requests, ImagesSuccessResponse);
+
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", ImageOnlyModel, DataUrl, "16:9", CancellationToken.None);
+
+      CapturedRequest imagesRequest = Assert.Single(requests, r => r.Path == "/api/v1/images");
+      using JsonDocument body = JsonDocument.Parse(imagesRequest.Body!);
+      Assert.Equal("16:9", body.RootElement.GetProperty("aspect_ratio").GetString());
+      Assert.True(result.HasImage);
+    }
+
+    [Fact]
+    public async Task GenerateImageFromImageAsync_TextCapableModelWithAspectRatio_SendsImageConfig()
+    {
+      var requests = new List<CapturedRequest>();
+      var client = CreateClient(requests, ChatSuccessResponse);
+
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", TextImageModel, DataUrl, "9:16", CancellationToken.None);
+
+      CapturedRequest chatRequest = Assert.Single(requests, r => r.Path == "/api/v1/chat/completions");
+      using JsonDocument body = JsonDocument.Parse(chatRequest.Body!);
+      Assert.Equal("9:16", body.RootElement.GetProperty("image_config").GetProperty("aspect_ratio").GetString());
+      Assert.True(result.HasImage);
+    }
+
+    [Fact]
+    public async Task GenerateImageFromImageAsync_ImageOnlyModelRejectsAspectRatio_RetriesWithout()
+    {
+      var requests = new List<CapturedRequest>();
+      int calls = 0;
+      var client = CreateClient(
+        requests,
+        () => ++calls == 1 ? JsonResponse(HttpStatusCode.BadRequest, """{"error":{"message":"bad aspect ratio"}}""") : ImagesSuccessResponse()
+      );
+
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", ImageOnlyModel, DataUrl, "21:9", CancellationToken.None);
+
+      CapturedRequest[] imagesRequests = [..requests.Where(r => r.Path == "/api/v1/images")];
+      Assert.Equal(2, imagesRequests.Length);
+      using JsonDocument first = JsonDocument.Parse(imagesRequests[0].Body!);
+      using JsonDocument second = JsonDocument.Parse(imagesRequests[1].Body!);
+      Assert.Equal("21:9", first.RootElement.GetProperty("aspect_ratio").GetString());
+      Assert.False(second.RootElement.TryGetProperty("aspect_ratio", out _));
+      Assert.True(result.HasImage);
+    }
+
+    [Fact]
+    public async Task GenerateImageFromImageAsync_TextCapableModelRejectsAspectRatio_RetriesWithout()
+    {
+      var requests = new List<CapturedRequest>();
+      int calls = 0;
+      var client = CreateClient(
+        requests,
+        () => ++calls == 1 ? JsonResponse(HttpStatusCode.BadRequest, """{"error":{"message":"bad aspect ratio"}}""") : ChatSuccessResponse()
+      );
+
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", TextImageModel, DataUrl, "16:9", CancellationToken.None);
+
+      CapturedRequest[] chatRequests = [..requests.Where(r => r.Path == "/api/v1/chat/completions")];
+      Assert.Equal(2, chatRequests.Length);
+      using JsonDocument first = JsonDocument.Parse(chatRequests[0].Body!);
+      using JsonDocument second = JsonDocument.Parse(chatRequests[1].Body!);
+      Assert.Equal("16:9", first.RootElement.GetProperty("image_config").GetProperty("aspect_ratio").GetString());
+      Assert.False(second.RootElement.TryGetProperty("image_config", out _));
+      Assert.True(result.HasImage);
+    }
+
+    [Fact]
+    public async Task GenerateImageFromImageAsync_BadRequestWithoutAspectRatio_DoesNotRetry()
+    {
+      var requests = new List<CapturedRequest>();
+      var client = CreateClient(requests, () => JsonResponse(HttpStatusCode.BadRequest, """{"error":{"message":"bad prompt"}}"""));
+
+      ImageGenerationResult result = await client.GenerateImageFromImageAsync("make it watercolor", ImageOnlyModel, DataUrl, null, CancellationToken.None);
+
+      Assert.Single(requests, r => r.Path == "/api/v1/images");
+      Assert.False(result.HasImage);
+      Assert.Contains("400", result.ErrorMessage);
     }
 
     [Fact]

@@ -33,6 +33,10 @@ namespace SlopChat.Models
     [JsonPropertyName("reasoning")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReasoningOptions? Reasoning { get; set; }
+
+    [JsonPropertyName("image_config")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImageConfig? ImageConfig { get; set; }
   }
 
   public class UsageOptions

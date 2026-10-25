@@ -13,5 +13,9 @@ namespace SlopChat.Models
     [JsonPropertyName("input_references")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ContentPart>? InputReferences { get; init; }
+
+    [JsonPropertyName("aspect_ratio")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AspectRatio { get; init; }
   }
 }

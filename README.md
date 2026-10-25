@@ -8,7 +8,7 @@ A Telegram group chat bot powered by [OpenRouter](https://openrouter.ai/) — ac
 ## Features
 
 - **Multi-Model** — switch between LLM models on the fly with `!set_model`
-- **Image Generation** — generate images with `!draw`, supports text-to-image and image-to-image (reply to a photo with a prompt)
+- **Image Generation** — generate images with `!draw`, supports text-to-image and image-to-image (reply to a photo with a prompt; the source aspect ratio is preserved, mapped to the closest supported ratio)
 - **Conversation Memory** — per-chat history with automatic summarization to keep token costs down
 - **Multimodal** — understands images: reply to a photo or send one with a caption to ask about it
 - **MCP Tools** — extensible tool calling via Model Context Protocol (web search, image search, URL fetching, etc.)
@@ -74,7 +74,7 @@ Reply to any message with a `slop` prefix to include it as context:
 |---|---|---|
 | `!reset` | Everyone | Clear conversation history for this chat |
 | `!model` | Everyone | Show the currently active LLM model (default: `google/gemini-3.1-pro-preview`) |
-| `!draw <prompt>` | Everyone | Generate an image from a text prompt (reply to a message to use its text/image as context). Caption shows `model: $cost`. |
+| `!draw <prompt>` | Everyone | Generate an image from a text prompt (reply to a message to use its text/image as context; replying to a photo preserves its aspect ratio, mapped to the closest supported ratio). Caption shows `model: $cost`. |
 | `!video <prompt>` | Everyone | Generate a video from a text prompt (reply to a photo to use it as the first frame). Responds immediately and sends the video when ready. |
 | `!models [filter]` | Admin | List all available models from OpenRouter. Optional `filter` does a case-insensitive substring match on the model id. |
 | `!set_model <name>` | Admin | Switch to a different model (resets history) |

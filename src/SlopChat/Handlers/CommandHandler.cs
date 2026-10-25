@@ -161,7 +161,9 @@ namespace SlopChat.Handlers
         string? imageDataUrl = await TelegramMediaDownloader.DownloadPhotoAsDataUrlAsync(bot, replyPhotos, ct);
         if(imageDataUrl is not null)
         {
-          result = await _openRouter.GenerateImageFromImageAsync(fullPrompt, drawModel, imageDataUrl, ct);
+          PhotoSize largest = replyPhotos[^1];
+          string? aspectRatio = AspectRatioResolver.Resolve(largest.Width, largest.Height);
+          result = await _openRouter.GenerateImageFromImageAsync(fullPrompt, drawModel, imageDataUrl, aspectRatio, ct);
         }
         else
         {
