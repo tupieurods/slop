@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -24,6 +25,7 @@ namespace SlopChat.Services
 
     private const string FallbackToolIcon = "🔧";
     private const string ReasoningFallbackIcon = "💭";
+    private const int MaxStreamingAttempts = 3;
 
     private static readonly IReadOnlyDictionary<string, string> ToolIcons = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -81,6 +83,7 @@ namespace SlopChat.Services
         var workingMessages = new List<ChatMessage>(messages);
         const int maxIterations = 8;
         var executedToolNames = new List<string>();
+        bool resampled = false;
 
         for(int i = 0; i < maxIterations; i++)
         {
@@ -124,9 +127,27 @@ namespace SlopChat.Services
             break;
           }
 
-          if(!string.IsNullOrEmpty(choice.Message?.Content))
+          string? content = choice.Message?.Content;
+          if(!LlmOutputSanitizer.IsBlank(content))
           {
             return new CompletionResult(ResolveFinalText(choice.Message, executedToolNames), images);
+          }
+
+          if(!string.IsNullOrEmpty(content))
+          {
+            _logger.LogWarning(
+              "Blank/degenerate model output discarded, model={Model}, rawLength={RawLength}, resampling={Resampling}",
+              model,
+              content.Length,
+              !resampled
+            );
+            if(!resampled)
+            {
+              resampled = true;
+              // The resample does not consume a tool iteration.
+              i--;
+              continue;
+            }
           }
 
           if(!string.IsNullOrEmpty(choice.Message?.Reasoning))
@@ -168,7 +189,7 @@ namespace SlopChat.Services
                                   ?? throw new InvalidOperationException("OpenRouter returned no choices in level-2 retry");
         ChatChoiceMessage? level2Message = level2Choice.Message;
 
-        if(!string.IsNullOrEmpty(level2Message?.Content))
+        if(!LlmOutputSanitizer.IsBlank(level2Message?.Content))
         {
           _logger.LogWarning(
             "Empty model response recovery: level-2 (force-final, tool_choice=none) produced text, model={Model}, finishReason={FinishReason}, nativeFinishReason={NativeFinishReason}",
@@ -510,7 +531,7 @@ namespace SlopChat.Services
         ChatChoice? choice = response.Choices.FirstOrDefault();
         string? content = choice?.Message?.Content;
 
-        if(!string.IsNullOrEmpty(content))
+        if(!LlmOutputSanitizer.IsBlank(content))
         {
           _logger.LogInformation(
             "Empty model response recovery: summarize-reasoning produced text, model={Model}, finishReason={FinishReason}",
@@ -565,9 +586,10 @@ namespace SlopChat.Services
     internal static string ResolveFinalText(ChatChoiceMessage? message, IReadOnlyList<string> executedToolNames)
     {
       string text;
-      if(!string.IsNullOrEmpty(message?.Content))
+      string sanitizedContent = LlmOutputSanitizer.Sanitize(message?.Content ?? string.Empty);
+      if(!string.IsNullOrWhiteSpace(sanitizedContent))
       {
-        text = LlmOutputSanitizer.Sanitize(message.Content);
+        text = sanitizedContent;
       }
       else if(!string.IsNullOrEmpty(message?.Reasoning))
       {
@@ -619,6 +641,35 @@ namespace SlopChat.Services
 
     private async Task<ChatCompletionResponse> SendStreamingCompletionRequestAsync(ChatCompletionRequest request, CancellationToken ct)
     {
+      for(int attempt = 1; ; attempt++)
+      {
+        try
+        {
+          return await SendStreamingCompletionAttemptAsync(request, ct);
+        }
+        catch(Exception ex) when(attempt < MaxStreamingAttempts && !ct.IsCancellationRequested && IsTransportFailure(ex))
+        {
+          _logger.LogWarning(
+            ex,
+            "OpenRouter streaming request transport failure (attempt {Attempt}/{MaxAttempts}), model={Model}; retrying",
+            attempt,
+            MaxStreamingAttempts,
+            request.Model
+          );
+        }
+      }
+    }
+
+    // Mid-stream API errors (HttpRequestException without status, error kind or inner exception) are not transport failures.
+    private static bool IsTransportFailure(Exception ex) => ex switch
+    {
+      IOException => true,
+      HttpRequestException { StatusCode: null } hre => hre.HttpRequestError != HttpRequestError.Unknown || hre.InnerException is IOException or SocketException,
+      _ => false
+    };
+
+    private async Task<ChatCompletionResponse> SendStreamingCompletionAttemptAsync(ChatCompletionRequest request, CancellationToken ct)
+    {
       request.Stream = true;
       string json = JsonSerializer.Serialize(request, JsonOptions);
       _logger.LogDebug("OpenRouter streaming request: {Json}", json);
@@ -632,7 +683,7 @@ namespace SlopChat.Services
       if(!response.IsSuccessStatusCode)
       {
         string errorJson = await response.Content.ReadAsStringAsync(ct);
-        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {errorJson}");
+        throw new HttpRequestException($"OpenRouter API returned {(int)response.StatusCode}: {errorJson}", null, response.StatusCode);
       }
 
       await using Stream body = await response.Content.ReadAsStreamAsync(ct);

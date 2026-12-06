@@ -179,6 +179,195 @@ namespace SlopChat.Tests
       Assert.Equal("sig", detail.GetProperty("signature").GetString());
     }
 
+    [Fact]
+    public async Task GetCompletionAsync_ConnectionResetOnFirstAttempt_RetriesAndReturnsText()
+    {
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        if(requestCount == 1)
+        {
+          throw new HttpRequestException("Error while copying content to a stream.", new IOException("Connection reset by peer"));
+        }
+
+        return SseResponse(TextSse("hi"));
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.Equal("hi", text);
+      Assert.Equal(2, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_ConnectionResetOnEveryAttempt_GivesUpAfterThreeAttempts()
+    {
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        throw new HttpRequestException("Error while copying content to a stream.", new IOException("Connection reset by peer"));
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.StartsWith("OpenRouter API error:", text);
+      Assert.Equal(3, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_ServerError_DoesNotRetry()
+    {
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        return new HttpResponseMessage(HttpStatusCode.InternalServerError)
+        {
+          Content = new StringContent("""{"error":{"message":"boom"}}""", Encoding.UTF8, "application/json")
+        };
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.StartsWith("OpenRouter API error:", text);
+      Assert.Contains("500", text);
+      Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_DegenerateContentThenText_ResamplesOnce()
+    {
+      string[] responses = [TextSse(new string('점', 200)), TextSse("hi")];
+      int requestCount = 0;
+      var client = CreateClient(_ => SseResponse(responses[requestCount++]));
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.Equal("hi", text);
+      Assert.Equal(2, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_DegenerateContentTwiceWithReasoning_FallsBackToReasoning()
+    {
+      string junk = new('점', 200);
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        return SseResponse($$"""
+          data: {"choices":[{"delta":{"reasoning":"My thinking","content":"{{junk}}"},"finish_reason":"stop"}]}
+
+          data: [DONE]
+
+          """);
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.Equal("💭 My thinking", text);
+      Assert.DoesNotContain('점', text);
+      Assert.Equal(3, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_MidStreamApiError_DoesNotRetry()
+    {
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        return SseResponse("""
+          data: {"error":{"code":429,"message":"Rate limited"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}
+
+          data: [DONE]
+
+          """);
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.StartsWith("OpenRouter API error:", text);
+      Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_IOExceptionWhileReadingBody_RetriesAndReturnsText()
+    {
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        if(requestCount == 1)
+        {
+          return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new ResetStream()) };
+        }
+
+        return SseResponse(TextSse("hi"));
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, CancellationToken.None);
+
+      Assert.Equal("hi", text);
+      Assert.Equal(2, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionAsync_CancelledToken_DoesNotRetry()
+    {
+      using var cts = new CancellationTokenSource();
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        cts.Cancel();
+        throw new HttpRequestException("Error while copying content to a stream.", new IOException("Connection reset by peer"));
+      });
+
+      string text = await client.GetCompletionAsync([ChatMessage.User("hello")], Model, cts.Token);
+
+      Assert.StartsWith("OpenRouter API error:", text);
+      Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task GetCompletionWithMediaAsync_ForceFinalReturnsDegenerateContent_FallsBackToReasoning()
+    {
+      const string toolCallSse = """
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"web_search","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+        data: [DONE]
+
+        """;
+      string junkSse = $$"""
+        data: {"choices":[{"delta":{"reasoning":"My thinking","content":"{{new string('점', 200)}}"},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """;
+      int requestCount = 0;
+      var client = CreateClient(_ =>
+      {
+        requestCount++;
+        return SseResponse(requestCount <= 8 ? toolCallSse : junkSse);
+      });
+      var toolExecutor = new StubToolExecutor(new ToolExecutionResult("results", []));
+
+      CompletionResult result = await client.GetCompletionWithMediaAsync([ChatMessage.User("q")], Model, CancellationToken.None, toolExecutor);
+
+      Assert.Equal("🌐🌐🌐🌐🌐🌐🌐🌐 💭 My thinking", result.Text);
+      Assert.Equal(9, requestCount);
+    }
+
+    private static string TextSse(string content) => $$"""
+      data: {"choices":[{"delta":{"content":"{{content}}"},"finish_reason":"stop"}]}
+
+      data: [DONE]
+
+      """;
+
     private static OpenRouterClient CreateClient(Func<HttpRequestMessage, HttpResponseMessage> handler)
       => new(new HttpClient(new FuncHttpMessageHandler(handler)), "key", NullLogger<OpenRouterClient>.Instance);
 
@@ -206,6 +395,17 @@ namespace SlopChat.Tests
         Calls.Add((toolName, arguments));
         return Task.FromResult(_result);
       }
+    }
+
+    private sealed class ResetStream: MemoryStream
+    {
+      public override int Read(byte[] buffer, int offset, int count) => throw new IOException("Connection reset by peer");
+
+      public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        => throw new IOException("Connection reset by peer");
+
+      public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => throw new IOException("Connection reset by peer");
     }
   }
 }

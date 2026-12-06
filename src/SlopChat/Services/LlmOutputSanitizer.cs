@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 
 namespace SlopChat.Services
@@ -16,6 +17,7 @@ namespace SlopChat.Services
       string result = text;
       if(result.Contains(StrayThoughtToken))
       {
+        result = StrayTokenRunRegex().Replace(result, string.Empty);
         result = LeadingStrayTokenRegex().Replace(result, string.Empty);
       }
 
@@ -26,6 +28,12 @@ namespace SlopChat.Services
 
       return result;
     }
+
+    public static bool IsBlank([NotNullWhen(false)] string? text) => string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(Sanitize(text));
+
+    // Three or more tokens in a row are a degenerate sampling loop; real Korean only doubles it (\uC810\uC810 means "gradually").
+    [GeneratedRegex(@"\uC810{3,}")]
+    private static partial Regex StrayTokenRunRegex();
 
     // A Hangul syllable right after the token means it is part of a real Korean word (e.g. \uC810\uC2EC), not a stray token.
     [GeneratedRegex(@"\A\s*(?:\uC810(?![\uAC00-\uD7A3])\s*)+")]

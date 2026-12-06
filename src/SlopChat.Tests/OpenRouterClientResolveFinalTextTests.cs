@@ -49,6 +49,16 @@ public class OpenRouterClientResolveFinalTextTests
   }
 
   [Fact]
+  public void DegenerateContent_NonEmptyReasoning_ReturnsReasoningWithEmoji()
+  {
+    var message = new ChatChoiceMessage { Content = new string('점', 200), Reasoning = "My thinking" };
+
+    string result = OpenRouterClient.ResolveFinalText(message, NoTools);
+
+    Assert.Equal("💭 My thinking", result);
+  }
+
+  [Fact]
   public void EmptyContent_EmptyReasoning_NoToolCalls_ReturnsPlaceholder()
   {
     var message = new ChatChoiceMessage { Content = null, Reasoning = null };

@@ -17,6 +17,35 @@ namespace SlopChat.Tests
       Assert.Equal(expected, LlmOutputSanitizer.Sanitize(input));
     }
 
+    [Fact]
+    public void Sanitize_OnlyStrayTokenRun_ReturnsEmpty()
+    {
+      Assert.Equal(string.Empty, LlmOutputSanitizer.Sanitize(new string('점', 300)));
+    }
+
+    [Theory]
+    [InlineData("Привет점점점점", "Привет")]
+    [InlineData("점점점점Привет", "Привет")]
+    [InlineData("점점 더", "점점 더")]
+    [InlineData("점심", "점심")]
+    public void Sanitize_StripsStrayTokenRuns(string input, string expected)
+    {
+      Assert.Equal(expected, LlmOutputSanitizer.Sanitize(input));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("  \n", true)]
+    [InlineData("점점점점점 ", true)]
+    [InlineData("점", true)]
+    [InlineData("점점 더", false)]
+    [InlineData("Привет", false)]
+    public void IsBlank_DetectsEmptyAfterSanitizing(string? input, bool expected)
+    {
+      Assert.Equal(expected, LlmOutputSanitizer.IsBlank(input));
+    }
+
     [Theory]
     [InlineData(@"около **$\$0.056$**!", @"около **\$0.056**!")]
     [InlineData(@"$\$0.04 - \$0.043$ за", @"\$0.04 - \$0.043 за")]

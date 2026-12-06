@@ -42,7 +42,16 @@ internal class Program
           services.AddSingleton<SlopMessageHandler>();
           services.AddSingleton<CommandHandler>();
           services.AddSingleton(sp => new OpenRouterClient(
-            new HttpClient { Timeout = TimeSpan.FromSeconds(200) },
+            new HttpClient(
+              new SocketsHttpHandler
+              {
+                PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+              }
+            )
+            {
+              Timeout = TimeSpan.FromSeconds(200)
+            },
             options.OpenRouterKey,
             sp.GetRequiredService<ILogger<OpenRouterClient>>()
           ));
